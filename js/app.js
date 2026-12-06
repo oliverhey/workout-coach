@@ -198,7 +198,6 @@ function painClass(p) { return p == null ? '' : p <= 2 ? 'p1' : p === 3 ? 'p2' :
 function setRowHTML(s, ei, si, prevSets = []) {
   const set = s.exercises[ei].sets[si];
   const workingIdx = s.exercises[ei].sets.slice(0, si + 1).filter(x => !x.wu).length;
-  const opts = ['<option value="">–</option>', ...Array.from({ length: 11 }, (_, i) => `<option value="${i}" ${set.pain === i ? 'selected' : ''}>${i}</option>`)].join('');
   const prev = prevSets[si];
   const load = exLoad(s.exercises[ei], s.dayId);
   const prevTxt = !prev ? '—' : prev.band ? bandDots(prev.band) : prev.bw || prev.w == null ? `BW×${prev.r ?? '?'}` : esc(`${fmtW(prev.w)}×${prev.r ?? '?'}`);
@@ -210,7 +209,6 @@ function setRowHTML(s, ei, si, prevSets = []) {
     <div class="prev">${prevTxt}</div>
     ${loadCell}
     <input inputmode="numeric" data-f="r" value="${set.r ?? ''}" placeholder="${set.tr ?? '–'}" aria-label="Reps">
-    <select data-f="pain" class="${painClass(set.pain)}" aria-label="Pain">${opts}</select>
     <button class="check ${set.done ? 'done' : ''}" data-action="check" aria-label="Set done"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg></button>
   </div>`;
 }
@@ -224,7 +222,7 @@ function exerciseHTML(s, ei) {
     <div class="ex-head"><div class="ex-no">${String(ei + 1).padStart(2, '0')}</div><div class="grow"><div class="ex-title">${esc(ex.name)}</div><div class="ex-last ellipsis">${esc(lastTxt)}</div></div>
       <button class="icon-btn" data-action="ex-menu" data-ex="${ei}" aria-label="Exercise options"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button></div>
     ${ex.note ? `<div class="ex-note">${esc(ex.note)}</div>` : ''}
-    <div class="legend grid"><span>Set</span><span>Prev</span><span>${({ band: 'Bands', kg: 'kg', bw: 'Load' })[exLoad(ex, s.dayId)]}</span><span>Reps</span><span>Pain</span><span></span></div>
+    <div class="legend grid"><span>Set</span><span>Prev</span><span>${({ band: 'Bands', kg: 'kg', bw: 'Load' })[exLoad(ex, s.dayId)]}</span><span>Reps</span><span></span></div>
     ${ex.sets.map((_, si) => setRowHTML(s, ei, si, prevSets)).join('')}
     ${ex.userNote ? `<div class="small muted mt">Note: ${esc(ex.userNote)}</div>` : ''}
     <div class="ex-actions"><button class="btn sm ghost" data-action="del-set" data-ex="${ei}">− Remove set</button><button class="btn sm" data-action="add-set" data-ex="${ei}">+ Add set</button></div>
@@ -946,7 +944,7 @@ function renderSettings() {
     </div>
     <h2>Danger zone</h2>
     <div class="card"><button class="btn sm danger" data-action="wipe">Delete all data…</button></div>
-    <div class="center tiny dim mt">Workout Coach v4.5</div>`;
+    <div class="center tiny dim mt">Workout Coach v4.6</div>`;
 
   $('#st-save').onclick = async () => {
     s.apiKey = $('#st-key').value.trim();

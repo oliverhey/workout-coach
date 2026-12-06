@@ -18,8 +18,8 @@ export const DEFAULT_SETTINGS = {
   model: 'claude-sonnet-5-5',
   goal: 'Lose body fat while building muscle (hypertrophy focus). Train a 3-day split, each day roughly once a week or more.',
   rules: [
-    'Track pain per set on a 0–10 scale. Do not progress load on a movement while pain is 3/10 or higher; reduce or substitute instead.',
-    'Stop an exercise if pain reaches 4/10. Never use extra sets just to confirm that something hurts.',
+    'If I mention pain or discomfort in a note, do not progress that movement; reduce or substitute instead.',
+    'Never use extra sets just to confirm that something hurts.',
     'No spotter: no grinding failed reps on barbell pressing.',
     'Different cable towers/machines are not directly comparable in kg.',
     'Prefer small load jumps; consolidate reps before adding weight.',

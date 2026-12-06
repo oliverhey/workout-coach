@@ -58,7 +58,7 @@ export function coachSystem() {
   const s = state.settings;
   return [
     'You are the personal strength & hypertrophy coach of one client. You keep a long-running training log for them and plan every session.',
-    `Today is ${todayISO()}. Units are kg. Sets are written weight×reps, "wu" marks a warm-up set, "@n/10" is the client\'s pain score for that set.`,
+    `Today is ${todayISO()}. Units are kg. Sets are written weight×reps, "wu" marks a warm-up set, "@n/10" is a pain score from older sessions (pain is no longer logged per set; take pain or discomfort mentioned in notes into account).`,
     `Client goal: ${s.goal}`,
     `Standing rules you always respect:\n${s.rules}`,
     `Style: ${s.coachStyle}`,

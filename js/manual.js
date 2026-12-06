@@ -17,7 +17,7 @@ export function reviewPrompt(session) {
     `## TODAY'S SESSION (review this one)\n${sessionToText(session)}`,
     `Review today's session, rate it, and prescribe my next ${day.name} session. Keep exercise names stable; only change exercises or order with a reason.${day.kind === 'travel' ? ' This is a TRX & Bands session: judge it on maintenance (strength held, effort, form, no pain), not on progression or hypertrophy. Skipped exercises were a time decision and must not lower the rating.' : day.kind === 'free' ? ' This is a flexible session: rate only what I actually did; skipped exercises were a time decision and must not lower the rating.' : ''}`,
     `## Reply format (important)
-RATING: <number>/10
+RATING: <number>/10   (write this line exactly like that, e.g. "RATING: 7.5/10", as the very first line)
 HEADLINE: <one sentence verdict>
 
 <the full review in Markdown: per exercise vs. target and vs. last time, what went well, what didn't, pain trends, a short comparison table, the key takeaway>
@@ -125,6 +125,28 @@ Base every claim on the data above; do not invent numbers. Progression and hyper
 }
 
 // ---------- parsing replies ----------
+// The session rating: prefer a labelled rating ("RATING – 7/10", "Overall: 7 out of 10", "Bewertung 7/10");
+// otherwise the first "x/10" that is NOT a pain score ("pain 3/10", "Schmerz 3/10").
+export function extractRating(text) {
+  const t = String(text || '');
+  const NUM = '(\\d{1,2}(?:[.,]\\d{1,2})?)\\s*(?:\\/|out of|of|von)\\s*10\\b';
+  const ok = v => (v >= 0 && v <= 10 ? v : null);
+  // labels in order of trust; the text between label and number must not mention pain
+  for (const label of ['rating', 'overall', 'score|grade|bewertung|gesamtnote']) {
+    const re = new RegExp(`(?:${label})([^0-9\\n]{0,30}?)${NUM}`, 'gi'); let m;
+    while ((m = re.exec(t))) { if (!/pain|schmerz|discomfort|under|below|above|threshold/i.test(m[1])) return ok(Number(m[2].replace(',', '.'))); }
+  }
+  const prose = t.replace(/```[\s\S]*?```/g, ' ');            // the plan JSON never holds the session rating
+  const any = new RegExp(NUM, 'gi'); let x;
+  while ((x = any.exec(prose))) {
+    const before = prose.slice(Math.max(0, x.index - 25), x.index).toLowerCase();
+    if (/pain|schmerz|discomfort|@\s*$/.test(before)) continue;
+    if (/(under|below|above|over|max(imum)?|threshold|unter|über|<|>|≤|≥)\s*$/.test(before)) continue;   // limits, not ratings
+    return ok(Number(x[1].replace(',', '.')));
+  }
+  return null;
+}
+
 function jsonBlocks(text) {
   const out = [];
   const re = /```(?:json)?\s*([\s\S]*?)```/gi; let m;
@@ -158,9 +180,7 @@ export function parseReview(text, dayId, sessionId) {
   const t = String(text || '').trim();
   if (!t) throw new Error('The pasted reply is empty.');
   const found = findPlanJson(t);
-  let rating = null;
-  const rm = t.match(/rating[*_\s]*:?[*_\s]*(\d{1,2}(?:[.,]\d{1,2})?)\s*\/\s*10/i) || t.match(/(\d{1,2}(?:[.,]\d)?)\s*\/\s*10/);
-  if (rm) { const v = Number(rm[1].replace(',', '.')); if (v >= 0 && v <= 10) rating = v; }
+  let rating = extractRating(t);
   let headline = field(t, 'HEADLINE');
   let summary = field(t, 'LOG SUMMARY');
   const j = found ? found.json : {};

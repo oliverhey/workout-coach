@@ -9,7 +9,7 @@ import { md, esc } from './md.js';
 import { analyzeSession, adjustPlan, progressReport, MODELS, hasKey, AIError, askCoach } from './ai.js';
 import { lineChart } from './charts.js';
 import { parseExport, splitPasted, runImport, resetImportProgress, mergeExercise } from './importer.js';
-import { reviewPrompt, planChangePrompt, rebuildAllPrompt, reportPrompt, parseReview, parsePlanReply, parseRebuild, quarterlyPrompt } from './manual.js';
+import { reviewPrompt, planChangePrompt, rebuildAllPrompt, reportPrompt, parseReview, parsePlanReply, parseRebuild, quarterlyPrompt, extractRating } from './manual.js';
 
 const $ = sel => document.querySelector(sel);
 const view = $('#view');
@@ -478,14 +478,17 @@ function manualSteps(id, what = 'prompt') {
       <div class="small mt" id="${id}-status"></div>
       <button class="btn primary block mt" id="${id}-save">Save</button></div>`;
 }
-function wireManual(root, id, getPrompt, onSave) {
+function wireManual(root, id, getPrompt, onSave, opts = {}) {
   const box = root.querySelector(`#${id}-reply`), status = root.querySelector(`#${id}-status`);
   const check = () => {
     const t = box.value.trim();
     if (!t) { status.innerHTML = ''; return; }
     const hasJson = /```(?:json)?[\s\S]*?"exercises"[\s\S]*?```/i.test(t) || /^\s*\{[\s\S]*"exercises"[\s\S]*\}\s*$/.test(t) || /"plans"\s*:/.test(t);
     const hasReview = /rating/i.test(t) || t.replace(/```[\s\S]*?```/g, '').trim().length > 80;
-    status.innerHTML = [hasReview ? '<span class="pill good">Review text ✓</span>' : '<span class="pill warn">No review text</span>', hasJson ? '<span class="pill good">Plan (JSON) ✓</span>' : '<span class="pill warn">No plan JSON — add the file if Claude made one</span>'].join(' ');
+    const rating = opts.rating ? extractRating(t) : undefined;
+    status.innerHTML = [
+      opts.rating ? (rating != null ? `<span class="pill good">Rating ${fmtW(rating)}/10 ✓</span>` : '<span class="pill warn">No rating found — you can set it after saving</span>') : '',
+      hasReview ? '<span class="pill good">Review text ✓</span>' : '<span class="pill warn">No review text</span>', hasJson ? '<span class="pill good">Plan (JSON) ✓</span>' : '<span class="pill warn">No plan JSON — add the file if Claude made one</span>'].join(' ');
   };
   const add = text => { text = String(text || '').trim(); if (!text) return; box.value = (box.value.trim() ? box.value.trim() + '\n\n' : '') + (/^\s*[\[{]/.test(text) ? '```json\n' + text + '\n```' : text); check(); };
   box.addEventListener('input', check);
@@ -599,7 +602,7 @@ function renderDetail(s) {
   else if (!a) analysisHTML = `<div class="card"><div class="muted small">No review yet.</div><button class="btn sm primary mt" data-action="reanalyse" data-id="${s.id}">Review this session</button></div>`;
   else if (a.status === 'pending') analysisHTML = `<div class="card"><span class="pill warn">${navigator.onLine ? 'Queued' : 'Waiting for connection'}</span><div class="small muted mt">The review runs automatically when you are online.</div></div>`;
   else if (a.status === 'error') analysisHTML = `<div class="card"><span class="pill bad">Review failed</span><div class="small muted mt">${esc(a.error || '')}</div><button class="btn sm primary mt" data-action="reanalyse" data-id="${s.id}">Try again</button></div>`;
-  else analysisHTML = `<div class="card"><div class="score mb"><div class="big">${a.rating != null ? fmtW(a.rating) : '–'}<small>/10</small></div><div class="grow"><div class="kicker">${a.source === 'chatgpt' ? 'Imported ChatGPT review' : 'Coach rating'}</div>${a.headline ? `<div class="cond" style="font-size:18px;font-weight:600;line-height:1.25;margin-top:4px">${esc(a.headline)}</div>` : ''}</div></div><div class="md">${md(a.markdown || '')}</div></div>`;
+  else analysisHTML = `<div class="card"><div class="score mb"><div class="big" data-action="edit-rating" data-id="${s.id}" style="cursor:pointer" title="Tap to change">${a.rating != null ? fmtW(a.rating) : '–'}<small>/10</small></div><div class="grow"><div class="kicker">${a.source === 'chatgpt' ? 'Imported ChatGPT review' : 'Coach rating'} <span class="dim" style="letter-spacing:0;text-transform:none;font-weight:500">· tap number to edit</span></div>${a.headline ? `<div class="cond" style="font-size:18px;font-weight:600;line-height:1.25;margin-top:4px">${esc(a.headline)}</div>` : ''}</div></div><div class="md">${md(a.markdown || '')}</div></div>`;
 
   const plan = state.plans[s.dayId];
   const planLink = plan && plan.sourceSessionId === s.id ? `<button class="btn primary block mb" data-plan="${s.dayId}">See next ${esc(d.name)} plan →</button>` : '';
@@ -630,7 +633,7 @@ function renderDetail(s) {
       <button class="btn sm" data-action="edit-session" data-id="${s.id}">Edit</button>
       <button class="btn sm danger" data-action="delete-session" data-id="${s.id}">Delete</button>
     </div>`;
-  if (a && a.status === 'manual') wireManual(view, 'mr', () => reviewPrompt(s), text => saveManualReview(s, text));
+  if (a && a.status === 'manual') wireManual(view, 'mr', () => reviewPrompt(s), text => saveManualReview(s, text), { rating: true });
 }
 
 // ---------------------------------------------------------------- HISTORY
@@ -944,7 +947,7 @@ function renderSettings() {
     </div>
     <h2>Danger zone</h2>
     <div class="card"><button class="btn sm danger" data-action="wipe">Delete all data…</button></div>
-    <div class="center tiny dim mt">Workout Coach v4.6</div>`;
+    <div class="center tiny dim mt">Workout Coach v4.7</div>`;
 
   $('#st-save').onclick = async () => {
     s.apiKey = $('#st-key').value.trim();
@@ -1201,6 +1204,21 @@ view.addEventListener('click', async e => {
   if (['check', 'toggle-wu', 'band-pick', 'add-set', 'del-set', 'ex-menu', 'add-ex', 'discard', 'finish'].includes(a)) return loggerAction(a, t);
   switch (a) {
     case 'back': ui.detail = null; render(); return;
+    case 'edit-rating': {
+      const s = state.sessions.find(x => x.id === ds.id); if (!s || !s.analysis) return;
+      modal(`<h3>Change rating</h3><div class="small muted mb">If the app read the wrong number from Claude's answer, set the right one here.</div>
+        <label class="field"><span>Rating (0–10)</span><input class="input" id="er-v" inputmode="decimal" value="${s.analysis.rating ?? ''}"></label>
+        <div class="btn-row"><button class="btn grow" data-close>Cancel</button><button class="btn primary grow" id="er-ok">Save</button></div>`,
+      (m, close) => {
+        m.querySelector('#er-v').focus();
+        m.querySelector('#er-ok').onclick = async () => {
+          const v = num(m.querySelector('#er-v').value);
+          if (v == null || v < 0 || v > 10) return toast('Enter a number from 0 to 10');
+          s.analysis.rating = Math.round(v * 10) / 10; await save.session(s); close(); render(); toast(`Rating set to ${fmtW(s.analysis.rating)}/10`);
+        };
+      });
+      return;
+    }
     case 'keep-review': { const s = state.sessions.find(x => x.id === ds.id); if (s && s.analysis && s.analysis.prev) { s.analysis = s.analysis.prev; await save.session(s); render(); } return; }
     case 'reanalyse': {
       const s = state.sessions.find(x => x.id === ds.id); if (!s) return;

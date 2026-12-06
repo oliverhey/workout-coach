@@ -1,7 +1,7 @@
 // Service worker.
 // Online: always try the network first (so a new version shows up on the next launch), with a short timeout.
 // Offline / bad signal at the gym: fall back to the cached copy instantly.
-const CACHE = 'workout-coach-v19';
+const CACHE = 'workout-coach-v20';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/app.js', 'js/store.js', 'js/db.js', 'js/ai.js', 'js/md.js', 'js/charts.js', 'js/importer.js', 'js/manual.js',

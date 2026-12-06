@@ -351,3 +351,12 @@ textarea.input { min-height: 90px; resize: vertical; }
 .bcount { font-family: var(--display); font-size: 24px; min-width: 28px; text-align: center; }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* quarterly review */
+.q-due { border-color: rgba(255, 45, 58, .45); background: linear-gradient(160deg, rgba(255, 45, 58, .16), rgba(255, 255, 255, .04) 60%); }
+#tabbar button.badge::after { content: ''; position: absolute; top: 9px; right: calc(50% - 16px); width: 9px; height: 9px; border-radius: 50%;
+  background: var(--red); box-shadow: 0 0 0 2px rgba(20, 20, 24, .9), 0 0 10px rgba(255, 45, 58, .7); }
+
+.bwcell { height: 42px; display: grid; place-items: center; border-radius: var(--r-sm); border: 1px dashed var(--stroke-2); color: var(--muted);
+  font-family: var(--cond); font-weight: 600; font-size: 15px; letter-spacing: .06em; }
+#load-seg { margin-bottom: 8px; }

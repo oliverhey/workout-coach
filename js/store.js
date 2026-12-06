@@ -26,6 +26,7 @@ export const DEFAULT_SETTINGS = {
   ].join('\n'),
   coachStyle: 'Direct and specific, like a good personal coach. Rate the session out of 10. Say what went well and what did not, compare against previous sessions with a short table, and explain any change you make to the plan. Never invent data that was not logged.',
   historyDepth: 8,
+  trxGoal: 'TRX & Bands sessions bridge the days between gym sessions and keep me training while travelling. Their goal is to maintain (or slightly improve) strength and keep the routine going — not progression or hypertrophy. Progression and hypertrophy are the focus of the gym days.',
   // TRX Bandit bands: colour = resistance in kg at mid-stretch (manufacturer range in brackets). Edit in Settings.
   bands: 'green = 10.2 kg (6.8–13.6 kg)\nblue = 4.5 kg (2.3–6.8 kg)\nyellow = 17 kg (11.3–22.7 kg)\norange = 23.8 kg (15.9–31.8 kg)',
 };
@@ -63,6 +64,8 @@ export async function loadAll() {
   let changed = false;
   for (const d of state.days) if (!d.kind) { d.kind = (DEFAULT_DAYS.find(x => x.id === d.id) || {}).kind || 'split'; changed = true; }
   for (const def of DEFAULT_DAYS) if (!state.days.find(d => d.id === def.id)) { state.days.push({ ...def }); changed = true; }
+  const sorted = [...state.days].sort((x, y) => x.id.localeCompare(y.id, 'en', { numeric: true }));
+  if (sorted.some((d, i) => d !== state.days[i])) { state.days = sorted; changed = true; }
   if (changed) await db.set('days', state.days);
   if (plans) state.plans = plans;
   if (reports) state.reports = reports;
@@ -124,6 +127,15 @@ export const bandHex = name => (bandList().find(b => b.name === name) || {}).hex
 // Effective load of a set: kg, or band strength units for band sets.
 export const effW = s => (s.band ? bandLoad(s.band) : s.w);
 export const isBandDay = dayId => dayById(dayId).kind === 'travel';
+// Load type of an exercise: 'band' (TRX Bandit bands), 'kg' (weights) or 'bw' (bodyweight).
+export function inferLoad(sets, dayId) {
+  sets = sets || [];
+  if (sets.some(x => x.band || x.tb)) return 'band';
+  if (sets.some(x => x.w != null || x.tw != null)) return 'kg';
+  if (sets.some(x => x.bw)) return 'bw';
+  return isBandDay(dayId) ? 'bw' : 'kg';
+}
+export const exLoad = (ex, dayId) => ex.load || inferLoad(ex.sets, dayId);
 
 export function fmtSet(s, { pain = true } = {}) {
   const load = s.band ? s.band : s.w == null && s.r != null && s.bw ? 'BW' : fmtW(s.w);
@@ -229,13 +241,21 @@ export function newSessionFromPlan(dayId) {
   const exercises = [];
   if (plan && plan.exercises && plan.exercises.length) {
     for (const pe of plan.exercises) {
-      exercises.push({ id: uid(), name: pe.name, note: pe.note || '', userNote: '',
+      exercises.push({ id: uid(), name: pe.name, note: pe.note || '', userNote: '', load: pe.load || inferLoad(pe.sets, dayId),
         sets: (pe.sets && pe.sets.length ? pe.sets : [{ w: null, r: null }]).map(ps => ({ w: null, r: null, pain: null, wu: !!ps.wu, done: false, tw: ps.w ?? null, tr: ps.r ?? null, tb: ps.band || null })) });
     }
   } else if (last) {
     for (const le of last.exercises) {
-      exercises.push({ id: uid(), name: le.name, note: '', userNote: '',
+      exercises.push({ id: uid(), name: le.name, note: '', userNote: '', load: exLoad(le, dayId),
         sets: le.sets.map(ls => ({ w: null, r: null, pain: null, wu: !!ls.wu, done: false, tw: ls.w, tr: ls.r != null ? String(ls.r) : null, tb: ls.band || null })) });
+    }
+    // exercises skipped last time (short TRX / Free sessions) come back, with targets from when they were last done
+    for (const name of last.skipped || []) {
+      if (exercises.some(e => normName(e.name) === normName(name))) continue;
+      const lp = lastPerformance(name, null, last.id);
+      const src = lp ? lp.ex : { sets: [{ w: null, r: null }] };
+      exercises.push({ id: uid(), name, note: '', userNote: '', load: lp ? exLoad(lp.ex, dayId) : inferLoad([], dayId),
+        sets: src.sets.map(ls => ({ w: null, r: null, pain: null, wu: !!ls.wu, done: false, tw: ls.w ?? null, tr: ls.r != null ? String(ls.r) : null, tb: ls.band || null })) });
     }
   }
   return {

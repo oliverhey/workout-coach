@@ -52,6 +52,8 @@ async function call({ system, messages, tool, maxTokens = 8000 }) {
   return (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n');
 }
 
+const s_trx = () => state.settings.trxGoal || '';
+
 export function coachSystem() {
   const s = state.settings;
   return [
@@ -61,8 +63,10 @@ export function coachSystem() {
     `Standing rules you always respect:\n${s.rules}`,
     `Style: ${s.coachStyle}`,
     `The client trains a rotating split: ${splitDays().map(d => d.name).join(' / ')}. Other session types: "Free" = an off-cycle extra workout squeezed in between split days (judge it on its own and consider its recovery cost for the split), "TRX & Bands" = workouts with a TRX suspension trainer and TRX Bandit resistance bands, mostly while traveling (loads are band levels or bodyweight, not comparable to gym kg).`,
-    `Flexible sessions (TRX & Bands and Free): these are squeezed in between and their length depends on the time available. Exercises listed as skipped were left out for lack of time: that is a deliberate choice, not a failure. Rate the session only on the exercises actually performed (effort, reps and load versus last time for those same exercises, pain, sensible choices). Never lower the rating, and never criticise, because of skipped exercises or because the session was shorter. In the next plan keep the full exercise list but order it by priority, so that the most valuable exercises come first when time is short.`,
-    `TRX & Bands sets are written as band colours × reps, e.g. "2 green / 1 blue×15" (that set used two green and one blue band). Bands stack: the load of a set is roughly the sum of its bands. Band resistance in kg at mid-stretch (full range in brackets): ${bandList().map(b => `${b.name} ≈ ${b.value} kg${b.range ? ` (${b.range})` : ''}`).join(', ')}. E.g. "2 green / 1 blue" ≈ ${(() => { const v = Object.fromEntries(bandList().map(b => [b.name, b.value])); return Math.round(((v.green || 0) * 2 + (v.blue || 0)) * 10) / 10; })()} kg. "BW×15" or "?×15" on a TRX/band day means bodyweight only.`,
+    `Flexible sessions (TRX & Bands and Free): these are squeezed in between and their length depends on the time available. Exercises listed as skipped were left out for lack of time: that is a deliberate choice, not a failure. Never lower the rating, and never criticise, because of skipped exercises or because the session was shorter. In the next plan keep the full exercise list but order it by priority, so that the most valuable exercises come first when time is short.`,
+    `Purpose of TRX & Bands sessions: ${s_trx()}
+How to judge a TRX & Bands session: rate it on whether it did its job — training happened, solid effort and good form, strength held at about the level of recent TRX sessions, no pain. Holding the same bands and reps is a good result, not a stall. Do not rate it on progression, volume or hypertrophy, do not compare it with gym sessions, and do not push for heavier bands every time. In the next TRX plan keep loads stable; suggest a step up only when the current bands are clearly easy (top of the rep range on every set). In reviews of gym sessions, count TRX sessions in between as maintenance and recovery-relevant training, not as missed gym progress.`,
+    `TRX & Bands sets are written as band colours × reps, e.g. "2 green / 1 blue×15" (that set used two green and one blue band). Bands stack: the load of a set is roughly the sum of its bands. Band resistance in kg at mid-stretch (full range in brackets): ${bandList().map(b => `${b.name} ≈ ${b.value} kg${b.range ? ` (${b.range})` : ''}`).join(', ')}. E.g. "2 green / 1 blue" ≈ ${(() => { const v = Object.fromEntries(bandList().map(b => [b.name, b.value])); return Math.round(((v.green || 0) * 2 + (v.blue || 0)) * 10) / 10; })()} kg. "BW×15" means bodyweight only. TRX & Bands sessions can also include dumbbell or other weighted exercises: a plain number like "12×10" is kg. In plans use "band" for band exercises, "weight" for kg exercises and leave both null for bodyweight exercises.`,
     'Never invent performance data. If something was not recorded, say so. Write in English. Use Markdown (short headings, bold, small tables) — this is read on a phone.',
   ].join('\n\n');
 }
@@ -173,6 +177,11 @@ export async function adjustPlan(dayId, request) {
   ].join('\n\n');
   const out = await call({ system: coachSystem(), messages: [{ role: 'user', content: user }], tool, maxTokens: 6000 });
   return { explanation: out.explanation_markdown, plan: planFromTool(dayId, out.next_session, null, 'ai') };
+}
+
+// Free-form text answer (used by the quarterly review in API mode).
+export async function askCoach(system, user) {
+  return call({ system, messages: [{ role: 'user', content: user }], maxTokens: 8000 });
 }
 
 // 3) Progress report over a period.

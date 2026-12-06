@@ -3,13 +3,13 @@ import {
   state, save, loadAll, uid, todayISO, fmtDate, daysAgo, dayById, doneSessions, draftSession, sessionsForDay,
   lastSessionForDay, num, e1rm, fmtW, fmtSet, topSet, maxPain, normName, allExerciseNames, lastPerformance,
   newSessionFromPlan, suggestNextDay, sortSessions, DEFAULT_SETTINGS, planDays,
-  bandList, parseBand, fmtBand, bandLoad, bandHex, effW, isBandDay,
+  bandList, parseBand, fmtBand, bandLoad, bandHex, effW, isBandDay, inferLoad, exLoad,
 } from './store.js';
 import { md, esc } from './md.js';
-import { analyzeSession, adjustPlan, progressReport, MODELS, hasKey, AIError } from './ai.js';
+import { analyzeSession, adjustPlan, progressReport, MODELS, hasKey, AIError, askCoach } from './ai.js';
 import { lineChart } from './charts.js';
 import { parseExport, splitPasted, runImport, resetImportProgress, mergeExercise } from './importer.js';
-import { reviewPrompt, planChangePrompt, rebuildAllPrompt, reportPrompt, parseReview, parsePlanReply, parseRebuild } from './manual.js';
+import { reviewPrompt, planChangePrompt, rebuildAllPrompt, reportPrompt, parseReview, parsePlanReply, parseRebuild, quarterlyPrompt } from './manual.js';
 
 const $ = sel => document.querySelector(sel);
 const view = $('#view');
@@ -80,6 +80,7 @@ function render() {
   const titles = { train: 'Train<span class="red">.</span>', history: 'History<span class="red">.</span>', progress: 'Progress<span class="red">.</span>', coach: 'Coach<span class="red">.</span>', settings: 'Settings<span class="red">.</span>' };
   $('#topbar-title').innerHTML = ui.detail ? 'Session<span class="red">.</span>' : logging ? 'Workout<span class="red">.</span>' : titles[ui.tab];
 
+  updateCoachBadge();
   if (ui.detail) return renderDetail(state.sessions.find(s => s.id === ui.detail));
   ({ train: renderTrain, history: renderHistory, progress: renderProgress, coach: renderCoach, settings: renderSettings })[ui.tab]();
 }
@@ -105,7 +106,7 @@ function renderTrain() {
     html += `<div class="card tap" data-open="${latest.id}"><div class="row between"><div class="small muted">Latest review · ${fmtDate(latest.date, { weekday: 'short', day: 'numeric', month: 'short' })}</div>${ratingPill(latest.analysis.rating)}</div><div class="mt">${esc(latest.analysis.headline || '')}</div></div>`;
   }
 
-  view.innerHTML = html + weekHTML() + heroHTML(next) + otherDaysHTML(next);
+  view.innerHTML = quarterCardHTML() + html + weekHTML() + heroHTML(next) + otherDaysHTML(next);
 }
 
 // Monday-based week strip + streak of consecutive training weeks.
@@ -199,9 +200,9 @@ function setRowHTML(s, ei, si, prevSets = []) {
   const workingIdx = s.exercises[ei].sets.slice(0, si + 1).filter(x => !x.wu).length;
   const opts = ['<option value="">–</option>', ...Array.from({ length: 11 }, (_, i) => `<option value="${i}" ${set.pain === i ? 'selected' : ''}>${i}</option>`)].join('');
   const prev = prevSets[si];
-  const bandDay = isBandDay(s.dayId);
-  const prevTxt = !prev ? '—' : prev.band ? bandDots(prev.band) : prev.bw || (bandDay && prev.w == null) ? `BW×${prev.r ?? '?'}` : esc(`${fmtW(prev.w)}×${prev.r ?? '?'}`);
-  const loadCell = bandDay
+  const load = exLoad(s.exercises[ei], s.dayId);
+  const prevTxt = !prev ? '—' : prev.band ? bandDots(prev.band) : prev.bw || prev.w == null ? `BW×${prev.r ?? '?'}` : esc(`${fmtW(prev.w)}×${prev.r ?? '?'}`);
+  const loadCell = load === 'bw' ? `<div class="bwcell">BW</div>` : load === 'band'
     ? `<button class="bandbtn ${set.band || set.bw ? '' : 'ph'}" data-action="band-pick" aria-label="Bands">${set.band ? bandDots(set.band) : set.bw ? 'BW' : set.tb ? bandDots(set.tb) : '<span class="plus">+ band</span>'}</button>`
     : `<input inputmode="decimal" data-f="w" value="${set.w ?? ''}" placeholder="${set.tw != null ? fmtW(set.tw) : '–'}" aria-label="Weight">`;
   return `<div class="set-row grid ${set.done ? 'is-done' : ''}" data-ex="${ei}" data-set="${si}">
@@ -223,7 +224,7 @@ function exerciseHTML(s, ei) {
     <div class="ex-head"><div class="ex-no">${String(ei + 1).padStart(2, '0')}</div><div class="grow"><div class="ex-title">${esc(ex.name)}</div><div class="ex-last ellipsis">${esc(lastTxt)}</div></div>
       <button class="icon-btn" data-action="ex-menu" data-ex="${ei}" aria-label="Exercise options"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button></div>
     ${ex.note ? `<div class="ex-note">${esc(ex.note)}</div>` : ''}
-    <div class="legend grid"><span>Set</span><span>Prev</span><span>${isBandDay(s.dayId) ? 'Bands' : 'kg'}</span><span>Reps</span><span>Pain</span><span></span></div>
+    <div class="legend grid"><span>Set</span><span>Prev</span><span>${({ band: 'Bands', kg: 'kg', bw: 'Load' })[exLoad(ex, s.dayId)]}</span><span>Reps</span><span>Pain</span><span></span></div>
     ${ex.sets.map((_, si) => setRowHTML(s, ei, si, prevSets)).join('')}
     ${ex.userNote ? `<div class="small muted mt">Note: ${esc(ex.userNote)}</div>` : ''}
     <div class="ex-actions"><button class="btn sm ghost" data-action="del-set" data-ex="${ei}">− Remove set</button><button class="btn sm" data-action="add-set" data-ex="${ei}">+ Add set</button></div>
@@ -285,7 +286,9 @@ async function loggerAction(action, btn) {
       const set = ex.sets[+row.dataset.set];
       if (set.done) { set.done = false; }
       else {
-        if (isBandDay(s.dayId)) { if (!set.band && !set.bw && set.tb) set.band = set.tb; }
+        const load = exLoad(ex, s.dayId);
+        if (load === 'band') { if (!set.band && !set.bw && set.tb) set.band = set.tb; }
+        else if (load === 'bw') { set.bw = true; set.w = null; set.band = null; }
         else if (set.w == null && set.tw != null) set.w = set.tw;
         if (set.r == null && set.tr) { const m = String(set.tr).match(/\d+/); if (m) set.r = +m[0]; }
         set.done = true;
@@ -313,16 +316,33 @@ async function loggerAction(action, btn) {
   queueSave(s);
 }
 
+const LOAD_LABEL = { band: 'Bands', kg: 'Weight (kg)', bw: 'Bodyweight' };
+const loadSeg = cur => `<div class="seg" id="load-seg">${['band', 'kg', 'bw'].map(k => `<button type="button" data-load="${k}" class="${cur === k ? 'active' : ''}">${LOAD_LABEL[k]}</button>`).join('')}</div>`;
+function wireLoadSeg(m, onPick) {
+  m.querySelectorAll('[data-load]').forEach(b => b.onclick = () => { m.querySelectorAll('[data-load]').forEach(x => x.classList.toggle('active', x === b)); onPick(b.dataset.load); });
+}
+function setLoad(ex, load) {
+  if (ex.load === load) return;
+  ex.load = load;
+  for (const x of ex.sets) {
+    if (load !== 'band') { x.band = null; }
+    if (load !== 'kg') { x.w = null; }
+    x.bw = load === 'bw';
+  }
+}
+
 function exerciseMenu(s, ei) {
   const ex = s.exercises[ei];
   modal(`<h3>${esc(ex.name)}</h3>
     <label class="field"><span>Name</span><input class="input" id="em-name" value="${esc(ex.name)}" list="ex-names"></label>
     <datalist id="ex-names">${allExerciseNames().map(x => `<option value="${esc(x.name)}">`).join('')}</datalist>
+    <div class="field"><span>Logged with</span>${loadSeg(exLoad(ex, s.dayId))}</div>
     <label class="field"><span>Your note for this exercise (pain, machine, feel)</span><textarea class="input" id="em-note">${esc(ex.userNote || '')}</textarea></label>
     <div class="btn-row mb"><button class="btn sm" id="em-up">↑ Move up</button><button class="btn sm" id="em-down">↓ Move down</button><button class="btn sm danger" id="em-del">Remove exercise</button></div>
     <div class="btn-row"><button class="btn grow" data-close>Cancel</button><button class="btn primary grow" id="em-save">Save</button></div>`,
   (m, close) => {
-    m.querySelector('#em-save').onclick = () => { ex.name = m.querySelector('#em-name').value.trim() || ex.name; ex.userNote = m.querySelector('#em-note').value.trim(); save.session(s); close(); render(); };
+    let pick = exLoad(ex, s.dayId); wireLoadSeg(m, l => { pick = l; });
+    m.querySelector('#em-save').onclick = () => { ex.name = m.querySelector('#em-name').value.trim() || ex.name; ex.userNote = m.querySelector('#em-note').value.trim(); setLoad(ex, pick); save.session(s); close(); render(); };
     m.querySelector('#em-up').onclick = () => { if (ei > 0) { [s.exercises[ei - 1], s.exercises[ei]] = [s.exercises[ei], s.exercises[ei - 1]]; save.session(s); } close(); render(); };
     m.querySelector('#em-down').onclick = () => { if (ei < s.exercises.length - 1) { [s.exercises[ei + 1], s.exercises[ei]] = [s.exercises[ei], s.exercises[ei + 1]]; save.session(s); } close(); render(); };
     m.querySelector('#em-del').onclick = async () => { close(); if (await confirmDialog('Remove exercise?', `${ex.name} and its sets will be removed from this session.`, 'Remove', true)) { s.exercises.splice(ei, 1); save.session(s); render(); } };
@@ -333,9 +353,20 @@ function addExerciseDialog(s) {
   modal(`<h3>Add exercise</h3>
     <label class="field"><span>Exercise</span><input class="input" id="ae-name" list="ex-names2" placeholder="Start typing…" autocomplete="off"></label>
     <datalist id="ex-names2">${allExerciseNames().map(x => `<option value="${esc(x.name)}">`).join('')}</datalist>
+    <div class="field"><span>Logged with</span>${loadSeg(isBandDay(s.dayId) ? 'band' : 'kg')}<div class="tiny dim" id="ae-hint" style="margin:-6px 4px 0"></div></div>
     <label class="field"><span>Number of sets</span><input class="input" id="ae-sets" inputmode="numeric" value="3"></label>
     <div class="btn-row"><button class="btn grow" data-close>Cancel</button><button class="btn primary grow" id="ae-ok">Add</button></div>`,
   (m, close) => {
+    let load = isBandDay(s.dayId) ? 'band' : 'kg', touched = false;
+    wireLoadSeg(m, l => { load = l; touched = true; });
+    // pre-select the type from your history of this exercise
+    m.querySelector('#ae-name').addEventListener('change', () => {
+      const last = lastPerformance(m.querySelector('#ae-name').value.trim(), s.date, s.id);
+      if (!last || touched) return;
+      load = exLoad(last.ex, last.session.dayId);
+      m.querySelectorAll('[data-load]').forEach(x => x.classList.toggle('active', x.dataset.load === load));
+      m.querySelector('#ae-hint').textContent = `Last time logged with ${LOAD_LABEL[load].toLowerCase()}`;
+    });
     m.querySelector('#ae-name').focus();
     m.querySelector('#ae-ok').onclick = () => {
       const name = m.querySelector('#ae-name').value.trim(); if (!name) return;
@@ -343,7 +374,11 @@ function addExerciseDialog(s) {
       const last = lastPerformance(name, s.date, s.id);
       const sets = last ? last.ex.sets.map(x => ({ w: null, r: null, pain: null, wu: !!x.wu, done: false, tw: x.w, tr: x.r != null ? String(x.r) : null, tb: x.band || null }))
         : Array.from({ length: n }, () => ({ w: null, r: null, pain: null, wu: false, done: false, tw: null, tr: null }));
-      s.exercises.push({ id: uid(), name, note: '', userNote: '', sets });
+      const ex = { id: uid(), name, note: '', userNote: '', sets, load: null };
+      setLoad(ex, load);
+      if (load !== 'band') sets.forEach(x => { x.tb = null; });
+      if (load !== 'kg') sets.forEach(x => { x.tw = null; });
+      s.exercises.push(ex);
       save.session(s); close(); render();
       setTimeout(() => view.querySelector(`.ex-card[data-exi="${s.exercises.length - 1}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
     };
@@ -352,7 +387,11 @@ function addExerciseDialog(s) {
 
 const isFlexDay = dayId => ['travel', 'free'].includes(dayById(dayId).kind);
 function cleanSession(s) {
-  for (const ex of s.exercises) ex.sets = ex.sets.filter(x => x.w != null || x.r != null);
+  for (const ex of s.exercises) {
+    ex.sets = ex.sets.filter(x => x.w != null || x.r != null || x.band);
+    const load = exLoad(ex, s.dayId); ex.load = load;
+    if (load === 'bw') ex.sets.forEach(x => { x.bw = true; x.w = null; x.band = null; });
+  }
   // TRX & Free sessions depend on available time: exercises without sets count as skipped, not as "not recorded".
   if (isFlexDay(s.dayId)) {
     const skipped = s.exercises.filter(ex => !ex.sets.length).map(ex => ex.name);
@@ -482,6 +521,56 @@ async function saveManualReview(s, text) {
   } else if (!r.plan) toast('Review saved, but no plan was found in the reply — your next plan is unchanged.', 5000);
   else toast('Review saved.');
   render(); window.scrollTo(0, 0);
+}
+
+
+// ---------------------------------------------------------------- QUARTERLY REVIEW (in-app reminder every 3 months)
+const isoDay = d => { const x = new Date(d); x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 10); };
+const addMonths = (iso, n) => { const [y, m, d] = iso.split('-').map(Number); return isoDay(new Date(y, m - 1 + n, d)); };
+function quarterInfo() {
+  const today = todayISO();
+  const last = state.reports.filter(r => r.kind === 'quarterly').sort((a, b) => b.to.localeCompare(a.to))[0] || null;
+  const sess = doneSessions();
+  const first = sess.length ? sess[sess.length - 1].date : null;
+  let from = last ? last.to : (first && first > addMonths(today, -3) ? first : addMonths(today, -3));
+  if (last && from >= today) from = last.from;          // review again on the same day → redo that period
+  const dueOn = last ? addMonths(last.to, 3) : (first ? addMonths(first, 3) : null);
+  const snoozed = state._qSnooze && state._qSnooze > today;
+  const due = !!dueOn && today >= dueOn && !snoozed && sess.some(s => s.date >= from);
+  return { last, from, to: today, dueOn: dueOn && dueOn > today ? dueOn : today, due, snoozed, count: sess.filter(s => s.date >= from).length };
+}
+function quarterCardHTML() {
+  const q = quarterInfo(); if (!q.due) return '';
+  return `<div class="card q-due"><div class="kicker">Quarterly review due</div>
+    <div class="cond" style="font-size:22px;font-weight:700;text-transform:uppercase;margin:4px 0 4px">How did the last 3 months go?</div>
+    <div class="small muted mb">${fmtDate(q.from, { day: 'numeric', month: 'short' })} – ${fmtDate(q.to, { day: 'numeric', month: 'short', year: 'numeric' })} · ${q.count} workouts. What went well, what didn't, and where to focus next.</div>
+    <div class="btn-row"><button class="btn primary grow" data-action="quarterly">Start review</button><button class="btn" data-action="q-snooze">Later</button></div></div>`;
+}
+function updateCoachBadge() {
+  const b = document.querySelector('#tabbar [data-tab="coach"]'); if (b) b.classList.toggle('badge', quarterInfo().due);
+}
+async function saveQuarterly(from, to, markdown) {
+  const r = { id: uid(), kind: 'quarterly', from, to, focus: '', at: Date.now(), markdown };
+  state.reports.unshift(r); await save.reports();
+  state._qSnooze = null; await db.del('quarterSnooze');
+  render(); openReport(r.id);
+}
+async function startQuarterly() {
+  const q = quarterInfo();
+  const pr = quarterlyPrompt(q.from, q.to);
+  if (!pr.count) return toast('No workouts in the last quarter yet');
+  if (hasKey()) {
+    const close = modal(`<h3>Quarterly review</h3><div class="row"><span class="spinner"></span><div>The coach is reviewing ${pr.count} workouts…</div></div>`);
+    try { const text = await askCoach(pr.system, pr.user); close(); await saveQuarterly(q.from, q.to, text); }
+    catch (err) { close(); toast(err.message, 5000); }
+    return;
+  }
+  modal(`<div class="row between"><h3>Quarterly review</h3><button class="icon-btn" data-close>✕</button></div>
+    <div class="small muted mb">${fmtDate(q.from)} – ${fmtDate(q.to)} · ${pr.count} workouts${q.last ? ' · compared with your last review' : ''}</div>${manualSteps('qrm', 'quarter')}`,
+  (m, close) => wireManual(m, 'qrm', () => pr.text, async text => {
+    if (text.trim().length < 200) throw new Error('That looks too short for the review. Paste Claude\'s whole answer.');
+    close(); await saveQuarterly(q.from, q.to, text);
+  }));
 }
 
 // ---------------------------------------------------------------- SESSION DETAIL
@@ -669,6 +758,13 @@ function renderCoach() {
       <div class="row between"><h3><span class="dot" style="background:${d.color}"></span>${esc(d.name)}</h3><span class="tiny dim">${p ? (p.origin === 'starter' ? 'starter plan' : p.origin === 'manual' ? 'edited' : 'from coach · ' + new Date(p.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })) : ''}</span></div>
       <div class="btn-row mt"><button class="btn sm" data-plan="${d.id}">View</button><button class="btn sm primary" data-change-plan="${d.id}">Change plan…</button>${p && p.prev ? `<button class="btn sm ghost" data-undo-plan="${d.id}">Undo last change</button>` : ''}</div></div>`;
   }
+  const q = quarterInfo();
+  html += `<h2>Quarterly review</h2>
+    <div class="card ${q.due ? 'q-due' : ''}">
+      <div class="small mb">${q.due ? '<span class="pill red">Due now</span> ' : ''}${q.last ? `Last review: ${fmtDate(q.last.to, { day: 'numeric', month: 'short', year: 'numeric' })}.` : 'No review yet.'} ${q.due ? '' : q.snoozed ? `Reminder snoozed until <b>${fmtDate(state._qSnooze, { day: 'numeric', month: 'long' })}</b>.` : `Next one is due on <b>${fmtDate(q.dueOn, { day: 'numeric', month: 'long', year: 'numeric' })}</b>; the app reminds you on the home screen.`}</div>
+      <div class="small muted mb">Covers ${fmtDate(q.from, { day: 'numeric', month: 'short' })} – today: progression, what went well and what didn't, and 3 focus points with targets for the next 3 months${q.last ? ', checked against your last review' : ''}.</div>
+      <button class="btn primary block" data-action="quarterly">Start quarterly review</button>
+    </div>`;
   html += `<h2>Progress report</h2>
     <div class="card">
       <div class="row"><label class="field grow"><span>From</span><input type="date" class="input" id="rp-from" value="${sixMonthsAgo}"></label><label class="field grow"><span>To</span><input type="date" class="input" id="rp-to" value="${todayISO()}"></label></div>
@@ -676,7 +772,7 @@ function renderCoach() {
       <button class="btn primary block" id="rp-go">Generate report</button>
     </div>`;
   if (state.reports.length) {
-    html += `<h2>Saved reports</h2>` + state.reports.map(r => `<div class="card tap" data-report="${r.id}"><div class="row between"><b>${fmtDate(r.from, { month: 'short', year: 'numeric' })} – ${fmtDate(r.to, { month: 'short', year: 'numeric' })}</b><span class="small muted">${new Date(r.at).toLocaleDateString('en-GB')}</span></div>${r.focus ? `<div class="small muted ellipsis">${esc(r.focus)}</div>` : ''}</div>`).join('');
+    html += `<h2>Saved reviews & reports</h2>` + state.reports.map(r => `<div class="card tap" data-report="${r.id}"><div class="row between"><b>${r.kind === 'quarterly' ? '<span class="pill red" style="margin-right:6px">Quarterly</span>' : ''}${fmtDate(r.from, { month: 'short', year: 'numeric' })} – ${fmtDate(r.to, { month: 'short', year: 'numeric' })}</b><span class="small muted">${new Date(r.at).toLocaleDateString('en-GB')}</span></div>${r.focus ? `<div class="small muted ellipsis">${esc(r.focus)}</div>` : ''}</div>`).join('');
   }
   view.innerHTML = html;
   $('#rp-go').onclick = async e => {
@@ -704,9 +800,9 @@ function renderCoach() {
 
 function openReport(id) {
   const r = state.reports.find(x => x.id === id); if (!r) return;
-  modal(`<div class="row between"><h3>Progress report</h3><button class="icon-btn" data-close>✕</button></div>
+  modal(`<div class="row between"><h3>${r.kind === 'quarterly' ? 'Quarterly review' : 'Progress report'}</h3><button class="icon-btn" data-close>✕</button></div>
     <div class="small muted mb">${fmtDate(r.from)} – ${fmtDate(r.to)}</div><div class="md">${md(r.markdown)}</div>
-    <div class="btn-row mt"><button class="btn sm danger" id="rp-del">Delete report</button><button class="btn sm" id="rp-copy">Copy text</button></div>`,
+    <div class="btn-row mt"><button class="btn sm danger" id="rp-del">Delete</button><button class="btn sm" id="rp-copy">Copy text</button></div>`,
   (m, close) => {
     m.querySelector('#rp-copy').onclick = () => navigator.clipboard.writeText(r.markdown).then(() => toast('Copied'));
     m.querySelector('#rp-del').onclick = async () => { close(); if (await confirmDialog('Delete report?', 'This report will be removed.', 'Delete', true)) { state.reports = state.reports.filter(x => x.id !== id); await save.reports(); render(); } };
@@ -825,6 +921,7 @@ function renderSettings() {
       <label class="field"><span>Goal</span><textarea class="input" id="st-goal">${esc(s.goal)}</textarea></label>
       <label class="field"><span>Standing rules (one per line)</span><textarea class="input" id="st-rules" style="min-height:150px">${esc(s.rules)}</textarea></label>
       <label class="field"><span>Coaching style</span><textarea class="input" id="st-style">${esc(s.coachStyle)}</textarea></label>
+      <label class="field"><span>Purpose of TRX & Bands sessions</span><textarea class="input" id="st-trx" style="min-height:90px">${esc(s.trxGoal || '')}</textarea></label>
       <label class="field"><span>TRX Bandit bands (one per line: colour = kg at mid-stretch, range optional)</span><textarea class="input" id="st-bands" style="min-height:70px">${esc(s.bands || '')}</textarea></label>
       <label class="field"><span>Previous sessions of the same day sent with each review</span><input class="input" id="st-depth" inputmode="numeric" value="${s.historyDepth}"></label>
     </div>
@@ -844,11 +941,12 @@ function renderSettings() {
         <button class="btn sm" data-action="export">Export backup</button>
         <label class="btn sm">Load backup / add sessions<input type="file" accept="application/json,.json" id="st-restore" hidden></label>
       </div>
+      ${state._snapshot ? `<button class="btn sm block mt" data-action="undo-replace">↩︎ Undo last ${esc(state._snapshot.reason)} (${state._snapshot.sessions.length} sessions from ${new Date(state._snapshot.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })})</button>` : ''}
       <div class="small muted mt">${doneSessions().length} sessions stored · ${persisted}</div>
     </div>
     <h2>Danger zone</h2>
     <div class="card"><button class="btn sm danger" data-action="wipe">Delete all data…</button></div>
-    <div class="center tiny dim mt">Workout Coach v4.0</div>`;
+    <div class="center tiny dim mt">Workout Coach v4.5</div>`;
 
   $('#st-save').onclick = async () => {
     s.apiKey = $('#st-key').value.trim();
@@ -858,6 +956,7 @@ function renderSettings() {
     s.coachStyle = $('#st-style').value.trim() || DEFAULT_SETTINGS.coachStyle;
     s.historyDepth = Math.max(2, Math.min(30, num($('#st-depth').value) || 8));
     s.bands = $('#st-bands').value.trim() || DEFAULT_SETTINGS.bands;
+    s.trxGoal = $('#st-trx').value.trim() || DEFAULT_SETTINGS.trxGoal;
     document.querySelectorAll('[data-dayname]').forEach(inp => { state.days[+inp.dataset.dayname].name = inp.value.trim() || state.days[+inp.dataset.dayname].name; });
     document.querySelectorAll('[data-daycolor]').forEach(inp => { state.days[+inp.dataset.daycolor].color = inp.value; });
     await save.settings(); await save.days(); toast('Settings saved'); render(); runPending();
@@ -870,12 +969,16 @@ function renderSettings() {
     catch (err) { return toast('Restore failed: ' + err.message, 4000); }
     const ids = new Set(state.sessions.map(x => x.id));
     const fresh = data.sessions.filter(x => !ids.has(x.id));
+    const have = doneSessions().length;
+    const smaller = data.sessions.length < have;
     modal(`<h3>Load backup file</h3>
-      <p class="muted">The file has <b>${data.sessions.length}</b> session${data.sessions.length === 1 ? '' : 's'}, <b>${fresh.length}</b> ${fresh.length === 1 ? 'is' : 'are'} new to the app.</p>
-      <button class="btn primary block mb" id="rs-add" ${fresh.length ? '' : 'disabled'}>Add ${fresh.length} new sessions</button>
-      <div class="small muted mb">Keeps everything you have and adds only the new sessions. Plans and settings stay as they are.</div>
-      <button class="btn danger block mb" id="rs-replace">Replace all data</button>
-      <div class="small muted mb">Deletes the sessions, plans and reports in the app and loads the file instead. Your API key is kept.</div>
+      <p class="muted">The file has <b>${data.sessions.length}</b> session${data.sessions.length === 1 ? '' : 's'}, <b>${fresh.length}</b> ${fresh.length === 1 ? 'is' : 'are'} new. The app has <b>${have}</b>.</p>
+      <button class="btn primary block mb" id="rs-add" ${fresh.length ? '' : 'disabled'}>Add ${fresh.length} new session${fresh.length === 1 ? '' : 's'}</button>
+      <div class="small muted mb">Recommended. Keeps everything you have and only adds what's new.</div>
+      ${smaller
+        ? `<button class="btn ghost block sm" id="rs-replace" style="color:var(--bad)">Replace all data instead…</button>`
+        : `<button class="btn danger block mb" id="rs-replace">Replace all data</button>
+           <div class="small muted mb">Deletes what's in the app and loads the file instead. A safety copy is kept so you can undo.</div>`}
       <button class="btn ghost block" data-close>Cancel</button>`,
     (m, close) => {
       m.querySelector('#rs-add').onclick = async () => {
@@ -886,16 +989,42 @@ function renderSettings() {
       };
       m.querySelector('#rs-replace').onclick = async () => {
         close();
-        if (!(await confirmDialog('Replace all data?', `This deletes the ${doneSessions().length} sessions in the app and loads ${data.sessions.length} from the file. Export a backup first if you are unsure.`, 'Replace data', true))) return;
+        const lose = have - data.sessions.filter(x => ids.has(x.id)).length;
+        if (!(await confirmDialog('Replace all data?', smaller
+          ? `The file has only ${data.sessions.length} sessions, but the app has ${have}. Replacing removes ${lose} workouts from the app. To add the file's sessions, use "Add" instead. A safety copy is kept (Settings → Undo last replace).`
+          : `This removes the ${have} sessions in the app and loads ${data.sessions.length} from the file. A safety copy is kept (Settings → Undo last replace).`, smaller ? 'Remove and replace' : 'Replace data', true))) return;
+        await takeSnapshot('replace');
         const key = state.settings.apiKey;
         state.settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}), apiKey: key };
-        state.days = data.days || state.days; state.plans = data.plans || {}; state.reports = data.reports || [];
+        const days = [...(data.days || [])]; for (const d of state.days) if (!days.find(x => x.id === d.id)) days.push(d);   // never drop a day type
+        days.sort((x, y) => x.id.localeCompare(y.id, 'en', { numeric: true })); state.days = days; state.plans = data.plans || {}; state.reports = data.reports || [];
         await db.clearSessions(); await db.putSessions(data.sessions); state.sessions = data.sessions; sortSessions();
         await save.settings(); await save.days(); await save.plans(); await save.reports();
         toast('Backup restored'); location.reload();
       };
     });
   };
+}
+
+// ---- safety snapshot: taken automatically before anything that replaces or deletes data
+async function takeSnapshot(reason) {
+  const snap = { at: Date.now(), reason, sessions: state.sessions.filter(x => x.status === 'done'), plans: state.plans, reports: state.reports, days: state.days, settings: { ...state.settings, apiKey: '' } };
+  await db.set('safetySnapshot', snap); state._snapshot = snap;
+}
+async function undoReplace() {
+  const snap = state._snapshot; if (!snap) return;
+  if (!(await confirmDialog('Bring back your previous data?', `Restores the ${snap.sessions.length} sessions, plans and reports from before the ${snap.reason} on ${new Date(snap.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}. Sessions logged since then are kept too.`, 'Restore'))) return;
+  const known = new Set(snap.sessions.map(x => x.id));
+  const since = state.sessions.filter(x => !known.has(x.id));          // keep anything new since the snapshot
+  const merged = [...snap.sessions, ...since];
+  const key = state.settings.apiKey;
+  state.settings = { ...DEFAULT_SETTINGS, ...snap.settings, apiKey: key };
+  state.plans = { ...snap.plans, ...state.plans }; state.reports = [...state.reports, ...snap.reports.filter(r => !state.reports.find(x => x.id === r.id))];
+  for (const d of snap.days || []) if (!state.days.find(x => x.id === d.id)) state.days.push(d);
+  await db.clearSessions(); await db.putSessions(merged); state.sessions = merged; sortSessions();
+  await save.settings(); await save.days(); await save.plans(); await save.reports();
+  await db.del('safetySnapshot'); state._snapshot = null;
+  toast(`${snap.sessions.length} sessions restored`); render();
 }
 
 function exportBackup() {
@@ -1097,8 +1226,12 @@ view.addEventListener('click', async e => {
     case 'rebuild-plans': return rebuildPlans();
     case 'merge-ex': return mergeDialog();
     case 'export': return exportBackup();
+    case 'quarterly': return startQuarterly();
+    case 'q-snooze': { const d = new Date(); d.setDate(d.getDate() + 7); state._qSnooze = isoDay(d); await db.set('quarterSnooze', state._qSnooze); toast('OK — reminding you again in a week'); render(); return; }
+    case 'undo-replace': return undoReplace();
     case 'wipe': {
       if (!(await confirmDialog('Delete ALL data?', 'All sessions, plans, reports and settings on this device are deleted. Export a backup first if you might need it.', 'Delete everything', true))) return;
+      await takeSnapshot('delete');
       await db.clearSessions(); for (const k of ['settings', 'days', 'plans', 'reports', 'usage', 'importDone', 'seeded']) await db.del(k);
       location.reload(); return;
     }
@@ -1121,12 +1254,29 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 // ---------------------------------------------------------------- boot
 (async function boot() {
   await loadAll();
+  state._snapshot = (await db.get('safetySnapshot')) || null;
+  state._qSnooze = (await db.get('quarterSnooze')) || null;
   state._persisted = await requestPersistence();
   updateNet();
   // Sessions stuck in "running" from a closed app go back to the queue.
   render();
   runPending();
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').then(reg => reg.update()).catch(() => {});
+    // A new version took over: reload once to show it — but never in the middle of logging a workout.
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading) return;
+      if (document.body.classList.contains('logging')) {
+        const t = document.getElementById('toast');
+        t.innerHTML = 'Update ready — <u>tap to load it</u>'; t.hidden = false; t.style.cursor = 'pointer';
+        t.onclick = () => { reloading = true; location.reload(); };
+        return;
+      }
+      reloading = true; location.reload();
+    });
+  }
 })();
 
 // test hook

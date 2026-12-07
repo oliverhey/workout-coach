@@ -9,6 +9,7 @@ import { md, esc } from './md.js';
 import { EQUIPMENT, MUSCLES, EQ_LABEL, MU_LABEL, LIBRARY, tagsOf, setTags, loadTags, loadForEquip } from './exercises.js';
 import { analyzeSession, adjustPlan, progressReport, MODELS, hasKey, AIError, askCoach } from './ai.js';
 import { lineChart } from './charts.js';
+import { applyTheme } from './theme.js';
 import { parseExport, splitPasted, runImport, resetImportProgress, mergeExercise } from './importer.js';
 import { reviewPrompt, planChangePrompt, rebuildAllPrompt, reportPrompt, parseReview, parsePlanReply, parseRebuild, quarterlyPrompt, extractRating } from './manual.js';
 
@@ -772,16 +773,16 @@ function renderProgress() {
   const heaviest = lp.reduce((a, p) => (!a || p.w > a.w || (p.w === a.w && p.r > a.r) ? p : a), null);
   const first = lp[0], last = lp[lp.length - 1];
   const painPts = pts.filter(p => p.pain != null);
-  const painSeries = painPts.length ? [{ name: 'Max pain (0–10, right axis)', color: '#f2a531', right: true, points: painPts.map(p => ({ x: p.x, y: p.pain, label: `${p.date}: pain ${p.pain}/10` })) }] : [];
+  const painSeries = painPts.length ? [{ name: 'Max pain (0–10, right axis)', color: 'var(--warn)', right: true, points: painPts.map(p => ({ x: p.x, y: p.pain, label: `${p.date}: pain ${p.pain}/10` })) }] : [];
   const unit = mode === 'band' ? 'kg, est.' : 'kg';
   const chart = mode === 'reps'
     ? lineChart([
-        { name: 'Best set (reps)', color: '#ff3b3f', points: pts.map(p => ({ x: p.x, y: p.maxR, label: `${p.date}: ${p.maxR} reps` })) },
-        { name: 'Total reps', color: '#f4f1ea', dashed: true, points: pts.map(p => ({ x: p.x, y: p.totR, label: `${p.date}: ${p.totR} reps` })) },
+        { name: 'Best set (reps)', color: 'var(--red)', points: pts.map(p => ({ x: p.x, y: p.maxR, label: `${p.date}: ${p.maxR} reps` })) },
+        { name: 'Total reps', color: 'var(--chart-2)', dashed: true, points: pts.map(p => ({ x: p.x, y: p.totR, label: `${p.date}: ${p.totR} reps` })) },
         ...painSeries], { height: 220, yMin: 0, rightAxis: painPts.length ? { min: 0, max: 10 } : null })
     : lineChart([
-        { name: mode === 'band' ? 'Est. 1RM (kg, from band resistance)' : 'Est. 1RM (kg)', color: '#ff3b3f', points: lp.map(p => ({ x: p.x, y: p.e, label: `${p.date}: ${p.label}×${p.r} → ${p.e.toFixed(1)}` })) },
-        { name: `Top-set load (${unit})`, color: '#f4f1ea', dashed: true, points: lp.map(p => ({ x: p.x, y: p.w, label: `${p.date}: ${p.label}×${p.r}` })) },
+        { name: mode === 'band' ? 'Est. 1RM (kg, from band resistance)' : 'Est. 1RM (kg)', color: 'var(--red)', points: lp.map(p => ({ x: p.x, y: p.e, label: `${p.date}: ${p.label}×${p.r} → ${p.e.toFixed(1)}` })) },
+        { name: `Top-set load (${unit})`, color: 'var(--chart-2)', dashed: true, points: lp.map(p => ({ x: p.x, y: p.w, label: `${p.date}: ${p.label}×${p.r}` })) },
         ...painSeries], { height: 220, rightAxis: painPts.length ? { min: 0, max: 10 } : null });
   const statsHTML = mode === 'reps'
     ? `<div class="stat"><div class="v">${Math.max(...pts.map(p => p.maxR))}</div><div class="l">Best set (reps)</div></div>
@@ -823,11 +824,11 @@ function renderOverview(seg, sessions) {
       <div class="stat"><div class="v">${avg != null ? avg.toFixed(1) : '–'}</div><div class="l">Avg rating (last 10)</div></div>
     </div>
     <h2>Training frequency (sessions per week, 2-week blocks)</h2>
-    <div class="card">${lineChart([{ name: 'Sessions/week', color: '#f4f1ea', points: weeks }], { height: 170, yMin: 0 })}</div>
+    <div class="card">${lineChart([{ name: 'Sessions/week', color: 'var(--chart-2)', points: weeks }], { height: 170, yMin: 0 })}</div>
     <h2>Session ratings</h2>
-    <div class="card">${lineChart([{ name: 'Rating', color: '#ff3b3f', points: ratings }], { height: 170, yMin: 0, yMax: 10 })}</div>
+    <div class="card">${lineChart([{ name: 'Rating', color: 'var(--red)', points: ratings }], { height: 170, yMin: 0, yMax: 10 })}</div>
     <h2>Body weight</h2>
-    <div class="card">${bw.length ? lineChart([{ name: 'Body weight (kg)', color: '#f2a531', points: bw }], { height: 170 }) : '<div class="small muted">Enter your body weight in the logger header (optional) to track the fat-loss side of your goal here.</div>'}</div>
+    <div class="card">${bw.length ? lineChart([{ name: 'Body weight (kg)', color: 'var(--warn)', points: bw }], { height: 170 }) : '<div class="small muted">Enter your body weight in the logger header (optional) to track the fat-loss side of your goal here.</div>'}</div>
     <button class="btn block primary mt" data-go="coach">Get a progress report from the coach →</button>`;
 }
 
@@ -995,6 +996,10 @@ function renderSettings() {
   const s = state.settings;
   const persisted = state._persisted ? '<span class="pill good">Storage protected</span>' : '<span class="pill warn">Add to Home Screen to protect storage</span>';
   view.innerHTML = `
+    <h2>Appearance</h2>
+    <div class="card">
+      <div class="seg theme-seg" id="st-theme">${[['system', 'Follow iPhone'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button data-theme-opt="${v}" class="${(s.theme || 'system') === v ? 'active' : ''}">${l}</button>`).join('')}</div>
+    </div>
     <h2>Claude coach</h2>
     <div class="card">
       <div class="small mb">${hasKey() ? '<span class="pill good">Automatic mode</span> Reviews run in the background via the API.' : '<span class="pill red">Free mode</span> No key: after each workout you copy the session into the Claude app and paste the reply back. Covered by your Claude plan.'}</div>
@@ -1034,8 +1039,13 @@ function renderSettings() {
     </div>
     <h2>Danger zone</h2>
     <div class="card"><button class="btn sm danger" data-action="wipe">Delete all data…</button></div>
-    <div class="center tiny dim mt">Workout Coach v4.9</div>`;
+    <div class="center tiny dim mt">Workout Coach v5.0</div>`;
 
+  document.querySelectorAll('[data-theme-opt]').forEach(b => b.onclick = async () => {
+    s.theme = b.dataset.themeOpt; applyTheme(s.theme);
+    document.querySelectorAll('[data-theme-opt]').forEach(x => x.classList.toggle('active', x === b));
+    await save.settings();
+  });
   $('#st-save').onclick = async () => {
     s.apiKey = $('#st-key').value.trim();
     s.model = $('#st-model-custom').value.trim() || $('#st-model').value;
@@ -1359,6 +1369,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 // ---------------------------------------------------------------- boot
 (async function boot() {
   await loadAll();
+  applyTheme(state.settings.theme);
   state._snapshot = (await db.get('safetySnapshot')) || null;
   state._qSnooze = (await db.get('quarterSnooze')) || null;
   await loadTags();

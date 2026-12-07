@@ -19,25 +19,25 @@ export function lineChart(series, { height = 200, yLabel = '', yMin = null, yMax
   const ticks = 4; let grid = '';
   for (let i = 0; i <= ticks; i++) {
     const v = y0 + (y1 - y0) * i / ticks; const y = sy(v);
-    grid += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="rgba(255,255,255,.07)"/>`;
-    grid += `<text x="${L - 6}" y="${y + 3.5}" fill="#5f5b55" font-size="9.5" text-anchor="end">${Math.round(v)}</text>`;
+    grid += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" style="stroke:var(--stroke)"/>`;
+    grid += `<text x="${L - 6}" y="${y + 3.5}" style="fill:var(--dim)" font-size="9.5" text-anchor="end">${Math.round(v)}</text>`;
   }
   if (rightAxis) for (let i = 0; i <= 2; i++) {
     const v = rightAxis.min + (rightAxis.max - rightAxis.min) * i / 2;
-    grid += `<text x="${W - R + 5}" y="${syR(v) + 3.5}" fill="#5f5b55" font-size="9.5">${Math.round(v)}</text>`;
+    grid += `<text x="${W - R + 5}" y="${syR(v) + 3.5}" style="fill:var(--dim)" font-size="9.5">${Math.round(v)}</text>`;
   }
   // x labels: first, middle, last
   const short = (x1 - x0) < 120 * 86400000;
   const fmt = ms => new Date(ms).toLocaleDateString('en-GB', short ? { day: 'numeric', month: 'short' } : { month: 'short', year: '2-digit' });
-  const xl = [x0, (x0 + x1) / 2, x1].map((x, i) => `<text x="${sx(x)}" y="${H - 6}" fill="#5f5b55" font-size="9.5" text-anchor="${['start', 'middle', 'end'][i]}">${fmt(x)}</text>`).join('');
+  const xl = [x0, (x0 + x1) / 2, x1].map((x, i) => `<text x="${sx(x)}" y="${H - 6}" style="fill:var(--dim)" font-size="9.5" text-anchor="${['start', 'middle', 'end'][i]}">${fmt(x)}</text>`).join('');
 
   const paths = series.map(s => {
     const f = s.right ? syR : sy;
     const ps = [...s.points].sort((a, b) => a.x - b.x);
     if (!ps.length) return '';
     const d = ps.map((p, i) => `${i ? 'L' : 'M'}${sx(p.x).toFixed(1)},${f(p.y).toFixed(1)}`).join('');
-    const dots = ps.length <= 40 ? ps.map(p => `<circle cx="${sx(p.x).toFixed(1)}" cy="${f(p.y).toFixed(1)}" r="2.6" fill="${s.color}"><title>${esc(p.label || '')}</title></circle>`).join('') : '';
-    return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.right ? 1.5 : 2.2}" ${s.dashed ? 'stroke-dasharray="4 3"' : ''} stroke-linejoin="round" stroke-linecap="round" opacity="${s.right ? .8 : 1}"/>${dots}`;
+    const dots = ps.length <= 40 ? ps.map(p => `<circle cx="${sx(p.x).toFixed(1)}" cy="${f(p.y).toFixed(1)}" r="2.6" style="fill:${s.color}"><title>${esc(p.label || '')}</title></circle>`).join('') : '';
+    return `<path d="${d}" fill="none" style="stroke:${s.color}" stroke-width="${s.right ? 1.5 : 2.2}" ${s.dashed ? 'stroke-dasharray="4 3"' : ''} stroke-linejoin="round" stroke-linecap="round" opacity="${s.right ? .8 : 1}"/>${dots}`;
   }).join('');
   const legend = series.length > 1 ? `<div class="row tiny muted" style="gap:14px;margin-top:6px;flex-wrap:wrap">${series.map(s => `<span class="row" style="gap:5px"><span style="width:12px;height:3px;border-radius:2px;background:${s.color};display:inline-block"></span>${esc(s.name)}</span>`).join('')}</div>` : '';
   return `<div class="chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(yLabel)}">${grid}${xl}${paths}</svg>${legend}</div>`;

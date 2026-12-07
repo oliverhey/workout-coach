@@ -3,11 +3,13 @@ import { db } from './db.js';
 
 // kind: 'split' = rotating main days (drive "Up next" and plans), 'free' = off-cycle extra workout (no fixed plan),
 // 'travel' = TRX / Bandit bands (own plan, outside the rotation; loads are band levels or bodyweight).
+// v4.x red-theme day colours → swapped for the blue theme only if the user never changed them
+const OLD_DAY_COLORS = { d1: '#e4171f', d2: '#f4f1ea', d3: '#8a857c', d4: '#5f5b55' };
 export const DEFAULT_DAYS = [
-  { id: 'd1', name: 'Chest & Triceps', color: '#e4171f', kind: 'split' },
-  { id: 'd2', name: 'Back & Biceps', color: '#f4f1ea', kind: 'split' },
-  { id: 'd3', name: 'Legs & Shoulders', color: '#8a857c', kind: 'split' },
-  { id: 'd4', name: 'Free', color: '#5f5b55', kind: 'free' },
+  { id: 'd1', name: 'Chest & Triceps', color: '#3d8bff', kind: 'split' },
+  { id: 'd2', name: 'Back & Biceps', color: '#22b8cf', kind: 'split' },
+  { id: 'd3', name: 'Legs & Shoulders', color: '#8b7bff', kind: 'split' },
+  { id: 'd4', name: 'Free', color: '#8a93a3', kind: 'free' },
   { id: 'd5', name: 'TRX & Bands', color: '#f2a531', kind: 'travel' },
 ];
 export const splitDays = () => state.days.filter(d => (d.kind || 'split') === 'split');
@@ -15,6 +17,7 @@ export const planDays = () => state.days.filter(d => d.kind !== 'free');
 
 export const DEFAULT_SETTINGS = {
   apiKey: '',
+  theme: 'system', // 'system' | 'light' | 'dark'
   model: 'claude-sonnet-5-5',
   goal: 'Lose body fat while building muscle (hypertrophy focus). Train a 3-day split, each day roughly once a week or more.',
   rules: [
@@ -64,6 +67,7 @@ export async function loadAll() {
   let changed = false;
   for (const d of state.days) if (!d.kind) { d.kind = (DEFAULT_DAYS.find(x => x.id === d.id) || {}).kind || 'split'; changed = true; }
   for (const def of DEFAULT_DAYS) if (!state.days.find(d => d.id === def.id)) { state.days.push({ ...def }); changed = true; }
+  for (const d of state.days) if (OLD_DAY_COLORS[d.id] && String(d.color).toLowerCase() === OLD_DAY_COLORS[d.id]) { d.color = DEFAULT_DAYS.find(x => x.id === d.id).color; changed = true; }
   const sorted = [...state.days].sort((x, y) => x.id.localeCompare(y.id, 'en', { numeric: true }));
   if (sorted.some((d, i) => d !== state.days[i])) { state.days = sorted; changed = true; }
   if (changed) await db.set('days', state.days);

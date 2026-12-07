@@ -6,6 +6,7 @@ import {
   bandList, parseBand, fmtBand, bandLoad, bandHex, effW, isBandDay, inferLoad, exLoad,
 } from './store.js';
 import { md, esc } from './md.js';
+import { EQUIPMENT, MUSCLES, EQ_LABEL, MU_LABEL, LIBRARY, tagsOf, setTags, loadTags, loadForEquip } from './exercises.js';
 import { analyzeSession, adjustPlan, progressReport, MODELS, hasKey, AIError, askCoach } from './ai.js';
 import { lineChart } from './charts.js';
 import { parseExport, splitPasted, runImport, resetImportProgress, mergeExercise } from './importer.js';
@@ -348,38 +349,118 @@ function exerciseMenu(s, ei) {
 }
 
 function addExerciseDialog(s) {
-  modal(`<h3>Add exercise</h3>
-    <label class="field"><span>Exercise</span><input class="input" id="ae-name" list="ex-names2" placeholder="Start typing…" autocomplete="off"></label>
-    <datalist id="ex-names2">${allExerciseNames().map(x => `<option value="${esc(x.name)}">`).join('')}</datalist>
-    <div class="field"><span>Logged with</span>${loadSeg(isBandDay(s.dayId) ? 'band' : 'kg')}<div class="tiny dim" id="ae-hint" style="margin:-6px 4px 0"></div></div>
-    <label class="field"><span>Number of sets</span><input class="input" id="ae-sets" inputmode="numeric" value="3"></label>
-    <div class="btn-row"><button class="btn grow" data-close>Cancel</button><button class="btn primary grow" id="ae-ok">Add</button></div>`,
+  // ---- data: everything you've logged or planned, plus a small library of common exercises
+  const inWorkout = new Set(s.exercises.map(e => normName(e.name)));
+  const known = allExerciseNames();
+  const knownKeys = new Set(known.map(x => normName(x.name)));
+  const singular = n => normName(n).replace(/s\b/g, '');
+  const knownSing = new Set(known.map(x => singular(x.name)));
+  const lib = LIBRARY.filter(n => !knownKeys.has(normName(n)) && !knownSing.has(singular(n))).map(n => ({ name: n, count: 0, last: null, lib: true }));
+  const all = [...known, ...lib].map(x => ({ ...x, ...tagsOf(x.name) }));
+  // suggested: what you usually do on this day type, newest sessions first
+  const sugg = [];
+  for (const sess of sessionsForDay(s.dayId).slice(0, 4)) for (const e of sess.exercises || []) {
+    const k = normName(e.name); if (!inWorkout.has(k) && !sugg.some(x => normName(x) === k)) sugg.push(e.name);
+  }
+  const f = { q: '', eq: null, mu: null };
+  const lastTxt = x => x.lib ? 'not done yet' : `${x.count}× · last ${x.last ? fmtDate(x.last, { day: 'numeric', month: 'short' }) : '—'}`;
+  const row = x => `<div class="xp-row ${inWorkout.has(normName(x.name)) ? 'in' : ''}" data-pick="${esc(x.name)}">
+      <div class="grow"><div class="xp-n">${esc(x.name)}</div><div class="xp-t"><span class="tag">${EQ_LABEL[x.equip]}</span><span class="tag">${MU_LABEL[x.muscle]}</span><span class="dim">${inWorkout.has(normName(x.name)) ? 'already in workout' : lastTxt(x)}</span></div></div>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 6l6 6-6 6"/></svg></div>`;
+  const chips = (list, cur, attr, withOther = false) => list.filter(([k]) => withOther || k !== 'other').map(([k, l]) => `<button type="button" class="chip ${cur === k ? 'active' : ''}" data-${attr}="${k}">${l}</button>`).join('');
+
+  modal(`<div class="row between"><h3 style="margin:0">Add exercise</h3><button class="icon-btn" data-close>✕</button></div>
+    <div id="xp-browse">
+      <input class="input mt" id="xp-q" placeholder="Search or type a new exercise…" autocomplete="off" autocapitalize="words">
+      <div class="chiprow" id="xp-eq"></div>
+      <div class="chiprow" id="xp-mu"></div>
+      <div id="xp-list" class="mt"></div>
+    </div>
+    <div id="xp-detail" hidden></div>`,
   (m, close) => {
-    let load = isBandDay(s.dayId) ? 'band' : 'kg', touched = false;
-    wireLoadSeg(m, l => { load = l; touched = true; });
-    // pre-select the type from your history of this exercise
-    m.querySelector('#ae-name').addEventListener('change', () => {
-      const last = lastPerformance(m.querySelector('#ae-name').value.trim(), s.date, s.id);
-      if (!last || touched) return;
-      load = exLoad(last.ex, last.session.dayId);
-      m.querySelectorAll('[data-load]').forEach(x => x.classList.toggle('active', x.dataset.load === load));
-      m.querySelector('#ae-hint').textContent = `Last time logged with ${LOAD_LABEL[load].toLowerCase()}`;
-    });
-    m.querySelector('#ae-name').focus();
-    m.querySelector('#ae-ok').onclick = () => {
-      const name = m.querySelector('#ae-name').value.trim(); if (!name) return;
-      const n = Math.max(1, Math.min(10, num(m.querySelector('#ae-sets').value) || 3));
-      const last = lastPerformance(name, s.date, s.id);
-      const sets = last ? last.ex.sets.map(x => ({ w: null, r: null, pain: null, wu: !!x.wu, done: false, tw: x.w, tr: x.r != null ? String(x.r) : null, tb: x.band || null }))
-        : Array.from({ length: n }, () => ({ w: null, r: null, pain: null, wu: false, done: false, tw: null, tr: null }));
-      const ex = { id: uid(), name, note: '', userNote: '', sets, load: null };
-      setLoad(ex, load);
-      if (load !== 'band') sets.forEach(x => { x.tb = null; });
-      if (load !== 'kg') sets.forEach(x => { x.tw = null; });
-      s.exercises.push(ex);
-      save.session(s); close(); render();
-      setTimeout(() => view.querySelector(`.ex-card[data-exi="${s.exercises.length - 1}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
+    const list = m.querySelector('#xp-list');
+    const draw = () => {
+      m.querySelector('#xp-eq').innerHTML = chips(EQUIPMENT, f.eq, 'eq');
+      m.querySelector('#xp-mu').innerHTML = chips(MUSCLES, f.mu, 'mu');
+      const q = f.q.trim().toLowerCase();
+      const hit = x => (!f.eq || x.equip === f.eq) && (!f.mu || x.muscle === f.mu) && (!q || x.name.toLowerCase().includes(q));
+      const filtering = q || f.eq || f.mu;
+      let html = '';
+      if (q && !all.some(x => x.name.toLowerCase() === q)) html += `<div class="xp-row xp-new" data-new="1"><div class="grow"><div class="xp-n">+ New exercise “${esc(f.q.trim())}”</div><div class="xp-t dim">Add it with your own tags</div></div></div>`;
+      if (!filtering) {
+        const sg = sugg.map(n => all.find(x => normName(x.name) === normName(n))).filter(Boolean);
+        if (sg.length) html += `<div class="xp-h">Suggested for ${esc(dayById(s.dayId).name)}</div>` + sg.map(row).join('');
+        for (const [mk, ml] of MUSCLES) {
+          const items = all.filter(x => !x.lib && x.muscle === mk).sort((a, b) => a.name.localeCompare(b.name));
+          if (items.length) html += `<div class="xp-h">${ml}</div>` + items.map(row).join('');
+        }
+        html += `<div class="tiny dim center mt">Search or pick a filter to also see ${lib.length} common exercises you haven't logged yet.</div>`;
+      } else {
+        const mine = all.filter(x => !x.lib && hit(x)).sort((a, b) => a.name.localeCompare(b.name));
+        const more = all.filter(x => x.lib && hit(x)).sort((a, b) => a.name.localeCompare(b.name));
+        if (mine.length) html += `<div class="xp-h">Your exercises · ${mine.length}</div>` + mine.map(row).join('');
+        if (more.length) html += `<div class="xp-h">Library · ${more.length}</div>` + more.map(row).join('');
+        if (!mine.length && !more.length && !q) html += '<div class="empty small">Nothing matches these filters.</div>';
+      }
+      list.innerHTML = html;
     };
+    draw();
+    const qi = m.querySelector('#xp-q');
+    qi.addEventListener('input', () => { f.q = qi.value; draw(); });
+    m.addEventListener('click', e => {
+      const c = e.target.closest('[data-eq],[data-mu]');
+      if (c && c.closest('#xp-browse')) {
+        if (c.dataset.eq) f.eq = f.eq === c.dataset.eq ? null : c.dataset.eq;
+        if (c.dataset.mu) f.mu = f.mu === c.dataset.mu ? null : c.dataset.mu;
+        draw(); return;
+      }
+      const r = e.target.closest('[data-pick],[data-new]');
+      if (r && r.closest('#xp-list')) detail(r.dataset.pick || qi.value.trim(), !!r.dataset.new);
+    });
+
+    // ---- step 2: confirm tags, load type and sets
+    function detail(name, isNew) {
+      const t = tagsOf(name);
+      let eq = t.equip, mu = t.muscle;
+      const last = isNew ? null : lastPerformance(name, s.date, s.id);
+      let load = last ? exLoad(last.ex, last.session.dayId) : loadForEquip(eq), loadTouched = false;
+      const box = m.querySelector('#xp-detail');
+      m.querySelector('#xp-browse').hidden = true; box.hidden = false;
+      const paint = () => {
+        box.innerHTML = `<button class="btn sm ghost mt" id="xp-back" style="padding-left:0">← All exercises</button>
+          ${isNew ? `<label class="field"><span>Name</span><input class="input" id="xp-name" value="${esc(name)}"></label>` : `<div class="cond" style="font-size:22px;font-weight:700;text-transform:uppercase;margin:6px 0 10px">${esc(name)}</div>`}
+          ${last ? `<div class="small muted mb">Last time ${fmtDate(last.session.date, { day: 'numeric', month: 'short' })}: ${esc(last.ex.sets.filter(x => !x.wu).map(x => fmtSet(x, { pain: false })).join(' · '))}</div>` : ''}
+          <div class="field"><span>Equipment</span><div class="chiprow">${chips(EQUIPMENT, eq, 'deq', true)}</div></div>
+          <div class="field"><span>Muscle group</span><div class="chiprow">${chips(MUSCLES, mu, 'dmu', true)}</div></div>
+          ${inWorkout.has(normName(name)) ? '<div class="small" style="color:var(--warn)">Already in this workout — adding it again creates a second block.</div>' : ''}
+          <div class="field mt"><span>Logged with</span>${loadSeg(load)}</div>
+          ${last ? '' : `<label class="field"><span>Number of sets</span><input class="input" id="xp-sets" inputmode="numeric" value="3"></label>`}
+          <button class="btn primary block" id="xp-add">Add to workout</button>`;
+        wireLoadSeg(box, l => { load = l; loadTouched = true; });
+      };
+      paint();
+      box.onclick = async e => {
+        const b = e.target.closest('[data-deq],[data-dmu],#xp-back,#xp-add');
+        if (!b) return;
+        if (b.id === 'xp-back') { box.hidden = true; m.querySelector('#xp-browse').hidden = false; return; }
+        if (b.dataset.deq) { eq = b.dataset.deq; if (!last && !loadTouched) load = loadForEquip(eq); paint(); return; }
+        if (b.dataset.dmu) { mu = b.dataset.dmu; paint(); return; }
+        // add
+        const finalName = isNew ? (box.querySelector('#xp-name').value.trim() || name) : name;
+        if (!finalName) return;
+        await setTags(finalName, eq, mu);
+        const n = last ? 0 : Math.max(1, Math.min(10, num(box.querySelector('#xp-sets').value) || 3));
+        const sets = last ? last.ex.sets.map(x => ({ w: null, r: null, pain: null, wu: !!x.wu, done: false, tw: x.w, tr: x.r != null ? String(x.r) : null, tb: x.band || null }))
+          : Array.from({ length: n }, () => ({ w: null, r: null, pain: null, wu: false, done: false, tw: null, tr: null }));
+        const ex = { id: uid(), name: finalName, note: '', userNote: '', sets, load: null };
+        setLoad(ex, load);
+        if (load !== 'band') sets.forEach(x => { x.tb = null; });
+        if (load !== 'kg') sets.forEach(x => { x.tw = null; });
+        s.exercises.push(ex);
+        save.session(s); close(); render();
+        setTimeout(() => view.querySelector(`.ex-card[data-exi="${s.exercises.length - 1}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
+      };
+    }
   });
 }
 
@@ -485,10 +566,11 @@ function wireManual(root, id, getPrompt, onSave, opts = {}) {
     if (!t) { status.innerHTML = ''; return; }
     const hasJson = /```(?:json)?[\s\S]*?"exercises"[\s\S]*?```/i.test(t) || /^\s*\{[\s\S]*"exercises"[\s\S]*\}\s*$/.test(t) || /"plans"\s*:/.test(t);
     const hasReview = /rating/i.test(t) || t.replace(/```[\s\S]*?```/g, '').trim().length > 80;
-    const rating = opts.rating ? extractRating(t) : undefined;
+    let rating, review = hasReview, plan = hasJson;
+    if (opts.parse) { try { const r = opts.parse(t); rating = r.rating; review = !!r.markdown && r.markdown.length >= 80; plan = !!r.plan; } catch (e) { rating = null; } }
     status.innerHTML = [
-      opts.rating ? (rating != null ? `<span class="pill good">Rating ${fmtW(rating)}/10 ✓</span>` : '<span class="pill warn">No rating found — you can set it after saving</span>') : '',
-      hasReview ? '<span class="pill good">Review text ✓</span>' : '<span class="pill warn">No review text</span>', hasJson ? '<span class="pill good">Plan (JSON) ✓</span>' : '<span class="pill warn">No plan JSON — add the file if Claude made one</span>'].join(' ');
+      opts.parse ? (rating != null ? `<span class="pill good">Rating ${fmtW(rating)}/10 ✓</span>` : '<span class="pill warn">No rating found</span>') : '',
+      review ? '<span class="pill good">Review text ✓</span>' : `<span class="pill warn">No review text${opts.parse ? ' — copy the whole answer' : ''}</span>`, plan ? '<span class="pill good">Plan (JSON) ✓</span>' : '<span class="pill warn">No plan JSON — add the file if Claude made one</span>'].join(' ');
   };
   const add = text => { text = String(text || '').trim(); if (!text) return; box.value = (box.value.trim() ? box.value.trim() + '\n\n' : '') + (/^\s*[\[{]/.test(text) ? '```json\n' + text + '\n```' : text); check(); };
   box.addEventListener('input', check);
@@ -511,6 +593,11 @@ function manualReviewHTML(s) {
 }
 async function saveManualReview(s, text) {
   const r = parseReview(text, s.dayId, s.id);
+  if (r.rating == null || (!r.markdown || r.markdown.length < 80)) {
+    const what = r.rating == null && (!r.markdown || r.markdown.length < 80) ? 'no rating and no review text' : r.rating == null ? 'no rating' : 'no review text';
+    const go = await confirmDialog('Only part of the answer?', `The pasted text has ${what}${r.plan ? ' — only the plan' : ''}. In the Claude app, use the copy icon below the whole answer, not the one on the code box. Save anyway?`, 'Save anyway');
+    if (!go) return;
+  }
   s.analysis = { status: 'done', source: 'claude-app', rating: r.rating, headline: r.headline, markdown: r.markdown, summary: r.summary, at: Date.now() };
   await save.session(s);
   const latest = lastSessionForDay(s.dayId);
@@ -633,7 +720,7 @@ function renderDetail(s) {
       <button class="btn sm" data-action="edit-session" data-id="${s.id}">Edit</button>
       <button class="btn sm danger" data-action="delete-session" data-id="${s.id}">Delete</button>
     </div>`;
-  if (a && a.status === 'manual') wireManual(view, 'mr', () => reviewPrompt(s), text => saveManualReview(s, text), { rating: true });
+  if (a && a.status === 'manual') wireManual(view, 'mr', () => reviewPrompt(s), text => saveManualReview(s, text), { parse: t => parseReview(t, s.dayId, s.id) });
 }
 
 // ---------------------------------------------------------------- HISTORY
@@ -947,7 +1034,7 @@ function renderSettings() {
     </div>
     <h2>Danger zone</h2>
     <div class="card"><button class="btn sm danger" data-action="wipe">Delete all data…</button></div>
-    <div class="center tiny dim mt">Workout Coach v4.7</div>`;
+    <div class="center tiny dim mt">Workout Coach v4.9</div>`;
 
   $('#st-save').onclick = async () => {
     s.apiKey = $('#st-key').value.trim();
@@ -986,6 +1073,7 @@ function renderSettings() {
         const known = new Set(state.days.map(d => d.id));
         for (const d of data.days || []) if (!known.has(d.id)) state.days.push(d);
         state.sessions.push(...fresh); sortSessions(); await db.putSessions(fresh); await save.days();
+        if (data.exTags) { state.exTags = { ...data.exTags, ...(state.exTags || {}) }; await db.set('exTags', state.exTags); }
         close(); toast(`${fresh.length} sessions added`); render();
       };
       m.querySelector('#rs-replace').onclick = async () => {
@@ -1000,6 +1088,7 @@ function renderSettings() {
         const days = [...(data.days || [])]; for (const d of state.days) if (!days.find(x => x.id === d.id)) days.push(d);   // never drop a day type
         days.sort((x, y) => x.id.localeCompare(y.id, 'en', { numeric: true })); state.days = days; state.plans = data.plans || {}; state.reports = data.reports || [];
         await db.clearSessions(); await db.putSessions(data.sessions); state.sessions = data.sessions; sortSessions();
+        if (data.exTags) await db.set('exTags', data.exTags);
         await save.settings(); await save.days(); await save.plans(); await save.reports();
         toast('Backup restored'); location.reload();
       };
@@ -1029,7 +1118,7 @@ async function undoReplace() {
 }
 
 function exportBackup() {
-  const data = { app: 'workout-coach', version: 1, exportedAt: new Date().toISOString(), settings: { ...state.settings, apiKey: '' }, days: state.days, plans: state.plans, reports: state.reports, sessions: state.sessions };
+  const data = { app: 'workout-coach', version: 1, exportedAt: new Date().toISOString(), settings: { ...state.settings, apiKey: '' }, days: state.days, plans: state.plans, reports: state.reports, exTags: state.exTags || {}, sessions: state.sessions };
   download(`${yymmdd()}_workout-coach-backup.json`, JSON.stringify(data, null, 1));
 }
 
@@ -1248,7 +1337,7 @@ view.addEventListener('click', async e => {
     case 'wipe': {
       if (!(await confirmDialog('Delete ALL data?', 'All sessions, plans, reports and settings on this device are deleted. Export a backup first if you might need it.', 'Delete everything', true))) return;
       await takeSnapshot('delete');
-      await db.clearSessions(); for (const k of ['settings', 'days', 'plans', 'reports', 'usage', 'importDone', 'seeded']) await db.del(k);
+      await db.clearSessions(); for (const k of ['settings', 'days', 'plans', 'reports', 'usage', 'importDone', 'seeded', 'exTags']) await db.del(k);
       location.reload(); return;
     }
   }
@@ -1272,6 +1361,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
   await loadAll();
   state._snapshot = (await db.get('safetySnapshot')) || null;
   state._qSnooze = (await db.get('quarterSnooze')) || null;
+  await loadTags();
   state._persisted = await requestPersistence();
   updateNet();
   // Sessions stuck in "running" from a closed app go back to the queue.

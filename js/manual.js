@@ -24,8 +24,8 @@ HEADLINE: <one sentence verdict>
 
 LOG SUMMARY: <two or three compact lines for my long-term log>
 
-Finish with the next ${day.name} session as one JSON code block (\`\`\`json … \`\`\`) in exactly this shape (weight in kg, null if unknown; reps as text). Write your whole answer, including the JSON, directly in the chat message. Do not create a file, artifact or document.
-${PLAN_SHAPE}`,
+Finish with the next ${day.name} session as one JSON code block (\`\`\`json … \`\`\`) in exactly this shape (weight in kg, null if unknown; reps as text). Write your whole answer, including the JSON, directly in the chat message. Do not create a file, artifact or document. Put "rating" (the same number as on the RATING line) and "headline" as the first two keys of that JSON, so the JSON alone is complete.
+${PLAN_SHAPE.replace('{"general_note"', '{"rating": 7.5, "headline": "one sentence verdict", "general_note"')}`,
   ].join('\n\n');
 }
 
@@ -128,7 +128,7 @@ Base every claim on the data above; do not invent numbers. Progression and hyper
 // The session rating: prefer a labelled rating ("RATING – 7/10", "Overall: 7 out of 10", "Bewertung 7/10");
 // otherwise the first "x/10" that is NOT a pain score ("pain 3/10", "Schmerz 3/10").
 export function extractRating(text) {
-  const t = String(text || '');
+  const t = String(text || '').replace(/\\([.,/])/g, '$1');   // "7\.5" from markdown-escaped copies
   const NUM = '(\\d{1,2}(?:[.,]\\d{1,2})?)\\s*(?:\\/|out of|of|von)\\s*10\\b';
   const ok = v => (v >= 0 && v <= 10 ? v : null);
   // labels in order of trust; the text between label and number must not mention pain
